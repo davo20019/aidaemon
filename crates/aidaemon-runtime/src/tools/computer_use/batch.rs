@@ -237,15 +237,20 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
                     empty: named,
                 }
             }
-            // These already wait for the text field.
+            // These already wait for the text field, and a Return between two
+            // texts is checked in it.
             "wait_for"
-                if matches!(
+                if (matches!(
                     plan.last(),
                     Some(BatchStep::WaitNew | BatchStep::WaitAddress | BatchStep::WaitNewTab)
-                ) && matches!(
-                    item["element_role"].as_str(),
-                    Some("AXTextField" | "AXTextArea")
-                ) =>
+                ) || (plan.last() == Some(&BatchStep::Submit)
+                    && steps
+                        .get(at + 1)
+                        .is_some_and(|next| next["action"] == "type_text")))
+                    && matches!(
+                        item["element_role"].as_str(),
+                        Some("AXTextField" | "AXTextArea")
+                    ) =>
             {
                 continue;
             }
@@ -274,6 +279,12 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
             }
             "type_text" => {
                 let text = match plan.last() {
+                    // The Return before it goes on in the same field.
+                    Some(BatchStep::Submit) => {
+                        plan.pop();
+                        plan.push(BatchStep::AddLine(written(&item["text"])?));
+                        continue;
+                    }
                     Some(BatchStep::WaitSearch) => single_line(&item["text"])?,
                     _ => written(&item["text"])?,
                 };
@@ -365,6 +376,27 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
         [edit @ .., Submit] => (true, edit),
         edit => (false, edit),
     };
+    // Lines after the first belong to one text written where the focus is.
+    let lines = edit
+        .iter()
+        .rev()
+        .take_while(|s| matches!(s, AddLine(_)))
+        .count();
+    let edit = &edit[..edit.len() - lines];
+    if lines > 0
+        && !matches!(
+            edit,
+            [SelectAll, ReplaceText(_)]
+                | [WaitText(_), SelectAll, ReplaceText(_)]
+                | [WaitText(_), InsertText(_)]
+        )
+    {
+        return Err(
+            "Return and more text can follow only a text typed where the focus is or in a new \
+             item"
+                .into(),
+        );
+    }
     // Fields written one after another, with Tab between them.
     let edit = match edit.iter().position(|s| *s == Tab) {
         Some(at) => {
@@ -421,12 +453,21 @@ fn parse(args: &Value) -> Result<Vec<BatchStep>, String> {
         && !goes_to_page(&plan)
         && searched_text(&plan).is_none()
         && let Some(expect) = expected(args)
-        // Every written text is read back whole, so any part of it is proven.
-        && !plan.iter().any(|s| s.text().is_some_and(|text| text.contains(expect)))
+        && !puts_in(&plan, expect)
+        // What was in the field before is known only once it is read back.
+        && (plan.contains(&Submit) || !plan.iter().any(|s| matches!(s, InsertText(_))))
     {
         return Err("With text, expect must be part of the text written".into());
     }
     Ok(plan)
+}
+
+/// Whether what the plan writes contains `text`. Every written text is read
+/// back whole, so any part of it is proven.
+fn puts_in(plan: &[BatchStep], text: &str) -> bool {
+    plan.iter()
+        .filter_map(BatchStep::text)
+        .any(|written| written.contains(text) || with_lines(written, plan).contains(text))
 }
 
 /// Whether the plan opens an address: what it expects is on the page then,
@@ -462,13 +503,30 @@ fn edit_text(plan: &[BatchStep]) -> Option<&str> {
     })
 }
 
+/// The whole value of the field after a replacement and the lines added to it.
+fn whole_text(plan: &[BatchStep]) -> Option<String> {
+    Some(with_lines(edit_text(plan)?, plan))
+}
+
+/// `first` and the lines a plan adds to it.
+fn with_lines(first: &str, plan: &[BatchStep]) -> String {
+    let mut whole = first.to_owned();
+    for step in plan {
+        if let BatchStep::AddLine(line) = step {
+            whole.push('\n');
+            whole.push_str(line);
+        }
+    }
+    whole
+}
+
 /// The text a plan submits with Return.
 fn submitted_text(plan: &[BatchStep]) -> Option<&str> {
     use BatchStep::*;
     match plan {
         [
             ..,
-            ReplaceText(text) | InsertText(text) | SetField { value: text, .. },
+            ReplaceText(text) | InsertText(text) | AddLine(text) | SetField { value: text, .. },
             Submit,
         ] => Some(text),
         _ => None,
@@ -481,7 +539,10 @@ fn submitted_text(plan: &[BatchStep]) -> Option<&str> {
 fn needs_seen_window(plan: &[BatchStep]) -> bool {
     use BatchStep::*;
     !matches!(plan.first(), Some(New | NewTab))
-        && (plan.contains(&WaitText(None)) || plan.contains(&Submit) || plan.contains(&Enter))
+        && (plan.contains(&WaitText(None))
+            || plan.contains(&Submit)
+            || plan.contains(&Enter)
+            || plan.iter().any(|s| matches!(s, AddLine(_))))
 }
 
 /// The separate changes a finished plan made: opening an item is one, and so
@@ -491,7 +552,10 @@ fn changes(plan: &[BatchStep]) -> usize {
         plan.first(),
         Some(BatchStep::New | BatchStep::NewTab | BatchStep::Open(_))
     );
-    let written = plan.iter().filter(|s| s.writes_text()).count();
+    let written = plan
+        .iter()
+        .filter(|s| s.writes_text() || matches!(s, BatchStep::AddLine(_)))
+        .count();
     (usize::from(opened) + written).max(1)
 }
 
@@ -533,7 +597,12 @@ pub(super) fn mutation_count(args: &Value) -> Result<u32, String> {
         return sequence;
     }
     let plan = parse(args)?;
-    let inputs = plan.iter().filter(|s| !s.probe()).count() as u32;
+    // A line is the Return key and its text.
+    let lines = plan
+        .iter()
+        .filter(|s| matches!(s, BatchStep::AddLine(_)))
+        .count();
+    let inputs = (plan.iter().filter(|s| !s.probe()).count() + lines) as u32;
     Ok(inputs + u32::from(needs_activation(&plan, args)))
 }
 
@@ -640,6 +709,10 @@ enum Readback<'a> {
     Found(&'a str),
     Replacement(&'a str),
     Fields(usize),
+    /// A field that held text before the edit holds this now.
+    Holds(&'a str),
+    /// The edit is right, and its field does not hold what was expected.
+    Lacks(&'a str),
     Tabbed(usize),
     Submitted(&'a str, Submission),
     Unchanged(&'a str),
@@ -719,6 +792,7 @@ impl<'a> Readback<'a> {
                 | Self::Opened(_)
                 | Self::Replacement(_)
                 | Self::Fields(_)
+                | Self::Holds(_)
                 | Self::Submitted(_, Submission::Shown)
         )
     }
@@ -736,6 +810,13 @@ impl<'a> Readback<'a> {
             Self::Fields(n) => {
                 format!("[CONFIRMED] Full values of all {n} edited fields matched on readback.")
             }
+            Self::Holds(text) => {
+                format!("[CONFIRMED] The text was written, and its field now holds {text:?}")
+            }
+            Self::Lacks(text) => format!(
+                "[NOT CONFIRMED] The text was written and read back, but its field does not hold \
+                 {text:?}. Do not write it again. Judge by the state below."
+            ),
             Self::Tabbed(n) => format!(
                 "[NOT CONFIRMED] Each of the {n} texts was in its field right after it was typed. \
                  An app may change a field when Tab leaves it (a recipient, a date): check the \
@@ -1073,6 +1154,7 @@ impl ComputerUseTool {
             break snapshot;
         };
         drop(cache);
+        let whole = whole_text(&plan);
         let shown = expect.and_then(|text| after.shown_as(text));
         let as_shown = shown.as_deref().or(expect);
         let checked = if let Some(result) = led_to(page, submitted, writes, as_shown, start, &after)
@@ -1096,9 +1178,13 @@ impl ComputerUseTool {
             input.verify_edits(edits).map_err(|e| edit_failed(&e))?;
             // A full replacement has an exact, bounded result. Never present
             // inserted text as the entire field or echo surrounding private text.
-            match plan.last() {
+            match (expected(args), whole.as_deref()) {
                 _ if plan.contains(&BatchStep::Tab) => Readback::Tabbed(edits),
-                Some(BatchStep::ReplaceText(text)) => Readback::Replacement(text),
+                (Some(text), _) if !puts_in(&plan, text) => match input.field_holds(text) {
+                    true => Readback::Holds(text),
+                    false => Readback::Lacks(text),
+                },
+                (_, Some(text)) => Readback::Replacement(text),
                 _ => Readback::Fields(edits),
             }
         } else {
@@ -1194,6 +1280,77 @@ mod tests {
             ]}))
             .is_err()
         );
+    }
+
+    #[test]
+    fn return_between_texts_goes_on_in_the_same_field() {
+        let text = |t: &str| json!({"action":"type_text","text":t});
+        let key = |k: &str| json!({"action":"press_key","key":k});
+        let wait = json!({"action":"wait_for","element_role":"AXTextArea"});
+        let both = "one\ntwo";
+        let call = |steps: Value| json!({"actions":steps,"expect":both});
+        let new = call(json!([
+            key("Command+n"),
+            wait,
+            text("one"),
+            key("Return"),
+            wait,
+            text("two")
+        ]));
+        let plan = parse(&new).unwrap();
+        assert_eq!(plan.last(), Some(&BatchStep::AddLine("two".into())));
+        assert_eq!(whole_text(&plan).as_deref(), Some(both));
+        assert!(!needs_seen_window(&plan) && submitted_text(&plan).is_none());
+        // The new item, each text and the Return key.
+        assert_eq!(changes(&plan), 3);
+        assert_eq!(
+            mutation_count(&new).unwrap(),
+            mutation_count(&json!({"actions":[key("Command+n"),text("one")]})).unwrap() + 2
+        );
+        // In an open window it is Return in a place that must have been seen.
+        let open = parse(&call(json!([
+            wait,
+            text("one"),
+            key("Return"),
+            text("two"),
+            key("Return")
+        ])))
+        .unwrap();
+        assert!(needs_seen_window(&open));
+        assert_eq!(submitted_text(&open), Some("two"));
+        for refused in [
+            json!([key("Command+t"), text("one"), key("Return"), text("two")]),
+            json!([key("Command+f"), {"action":"wait_for","element_role":"AXSearchField"},
+                text("one"), key("Return"), text("two")]),
+            json!([
+                key("Command+n"),
+                text("one"),
+                key("Tab"),
+                text("x"),
+                key("Return"),
+                text("two")
+            ]),
+            json!([key("Command+n"), text("one"), key("Return"), key("Down")]),
+            json!([key("78"), key("Return"), text("two")]),
+        ] {
+            assert!(parse(&json!({"actions":refused})).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn an_insertion_may_expect_what_its_field_held_before() {
+        let wait = json!({"action":"wait_for","element_role":"AXTextArea"});
+        let text = json!({"action":"type_text","text":"two"});
+        let send = json!({"action":"press_key","key":"Return"});
+        let plan = parse(&json!({"actions":[wait,text],"expect":"one\ntwo"})).unwrap();
+        assert!(!puts_in(&plan, "one\ntwo") && puts_in(&plan, "tw"));
+        assert!(Readback::Holds("one\ntwo").confirmed());
+        assert!(!Readback::Lacks("one\ntwo").confirmed());
+        // What a message is answered with is not in its field.
+        assert!(parse(&json!({"actions":[wait,text,send],"expect":"one\ntwo"})).is_err());
+        // A replacement is known whole before it is made.
+        let replace = json!({"action":"replace_text","text":"two"});
+        assert!(parse(&json!({"actions":[wait,replace],"expect":"one\ntwo"})).is_err());
     }
 
     #[test]
@@ -1499,7 +1656,6 @@ mod tests {
             json!([send, text]),
             json!([wait, send]),
             json!([new, text, send, send]),
-            json!([new, text, send, text]),
             json!([replace, new]),
             json!([new, {"action":"press_key","key":"78"}]),
             json!([new, {"action":"wait_for","element_role":"AXSearchField"}, text]),
@@ -1746,7 +1902,8 @@ mod tests {
                 {"action":"type_text","text":"Total: 465\nMelting point: 419.53"}]}))
         };
         assert!(batch("Melting point: 419.53").is_ok());
-        assert!(batch("Total: 466").is_err());
+        // What else the field holds is read after the text went in.
+        assert!(!puts_in(&batch("Total: 466").unwrap(), "Total: 466"));
     }
 
     #[test]

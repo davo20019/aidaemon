@@ -25,7 +25,7 @@
           "type": "string"
         },
         "actions": {
-          "description": "Steps in order, in one app. launch_app first opens it. A click names its control by element_title; no look is needed before it. Write every step you can foresee: the app is read again before each click, and the call stops with the state if a step does not fit. In an app you have not looked at yet it stops before typing, except in a new item. Between clicks, one of: new item: Command+n (or click what opens it) then type_text; a web address in a browser: Command+l, or Command+t for a new tab, then type_text, Return, with expect for text the page will show; a form: click a field, type_text, press_key Tab, type_text and so on, each into the next empty field; digits and + - * / = . as one key (239+139=), then Return if needed, or navigation keys; Command+f, wait_for AXSearchField (any app's find field), type_text, and Return to search; replace_text for all focused text; wait_for AXTextField or AXTextArea then type_text to insert at selection; set_value on distinct indexed fields from one snapshot; or same-axis scrolls in the focused pane. To send or submit when the request asks for it, end with press_key Return right after the one text written: Command+n, type_text, Return starts a chat and sends in one call; type_text, Return sends in the chat you just inspected.",
+          "description": "Steps in order, in one app. launch_app first opens it. A click names its control by element_title; no look is needed before it. Write every step you can foresee: the app is read again before each click, and the call stops with the state if a step does not fit. In an app you have not looked at yet it stops before typing, except in a new item. Between clicks, one of: new item: Command+n (or click what opens it) then type_text; a web address in a browser: Command+l, or Command+t for a new tab, then type_text, Return, with expect for text the page will show; a form: click a field, type_text, press_key Tab, type_text and so on, each into the next empty field; lines of a document: one text with line breaks, or type_text, Return, type_text (it stops if Return sends the text); digits and + - * / = . as one key (239+139=), then Return if needed, or navigation keys; Command+f, wait_for AXSearchField (any app's find field), type_text, and Return to search; replace_text for all focused text; wait_for AXTextField or AXTextArea then type_text to insert at selection; set_value on distinct indexed fields from one snapshot; or same-axis scrolls in the focused pane. To send or submit when the request asks for it, end with press_key Return right after the one text written: Command+n, type_text, Return starts a chat and sends in one call; type_text, Return sends in the chat you just inspected.",
           "items": {
             "additionalProperties": false,
             "properties": {
@@ -72,7 +72,7 @@
                 "type": "string"
               },
               "key": {
-                "description": "Digits typed in order as one step, such as 789, or one of Return (last), Tab (after type_text), Command+l or Command+t (first, browsers only), Command+n (first), Command+f, Up, Down, Left, Right, PageUp, PageDown, Home, End.",
+                "description": "Digits typed in order as one step, such as 789, or one of Return (last, or between texts), Tab (after type_text), Command+l or Command+t (first, browsers only), Command+n (first), Command+f, Up, Down, Left, Right, PageUp, PageDown, Home, End.",
                 "type": "string"
               },
               "or_title": {
@@ -124,7 +124,7 @@
           "type": "string"
         },
         "expect": {
-          "description": "Exact display expected after keys, on the page an address opens, or in what Command+f searches (the value beside the text, if known). Omit for edits, which verify their own values.",
+          "description": "Exact display expected after keys, on the page an address opens, or in what Command+f searches (the value beside the text, if known). For edits, text their field will hold; omit it if it is only what you write.",
           "type": "string"
         },
         "file": {

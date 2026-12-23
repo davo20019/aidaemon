@@ -60,6 +60,9 @@ pub enum BatchStep {
     /// The role the focused field must have; `None` takes any text field.
     WaitText(Option<&'static str>),
     InsertText(String),
+    /// Return in the field this batch just wrote, then more text. Only once
+    /// the field shows that the key began a new line: in a chat it sends.
+    AddLine(String),
     SetField {
         index: u32,
         value: String,
@@ -135,6 +138,12 @@ pub trait BatchInput: Send {
     /// Read the same retained controls after refresh, never an unrelated label.
     fn verify_edits(&self, _: usize) -> Result<(), String> {
         Err("This desktop cannot verify edits".into())
+    }
+
+    /// Whether a field this batch wrote holds `text`, with what was there
+    /// before it.
+    fn field_holds(&self, _text: &str) -> bool {
+        false
     }
 
     /// What `after` and the submitted field say about the submitted text.

@@ -715,6 +715,9 @@ impl BatchInput for MacBatch {
     fn verify_edits(&self, count: usize) -> Result<(), String> {
         blocking(|| self.confirm_fields(count))
     }
+    fn field_holds(&self, text: &str) -> bool {
+        blocking(|| self.holds(text))
+    }
     fn submission(&self, after: &AppSnapshot) -> Submission {
         blocking(|| self.submitted(after))
     }
@@ -910,6 +913,7 @@ impl BatchInput for MacBatch {
                     }
                 }
                 BatchStep::Submit => self.submit()?,
+                BatchStep::AddLine(text) => self.add_line(text)?,
                 BatchStep::New | BatchStep::Open(_) | BatchStep::WaitNew => {
                     unreachable!("handled above")
                 }

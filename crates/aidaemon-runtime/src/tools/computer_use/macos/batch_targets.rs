@@ -38,6 +38,8 @@ pub(super) fn blank(value: Option<&str>) -> bool {
 /// A new item is trusted once its window has held still this long.
 const NEW_SETTLE: Duration = Duration::from_millis(100);
 const NEW_WAIT: Duration = Duration::from_secs(2);
+/// How long Return has to begin a new line.
+const LINE_WAIT: Duration = Duration::from_millis(500);
 
 /// Command+n was pressed: what was in front before it, and since when
 /// something else is.
@@ -143,6 +145,12 @@ fn inserting(original: &str, (start, len): (usize, usize), text: &str) -> Result
     let left = String::from_utf16(&units[..start]).map_err(|_| "Invalid selection start")?;
     let right = String::from_utf16(&units[end..]).map_err(|_| "Invalid selection end")?;
     Ok(format!("{left}{text}{right}"))
+}
+
+/// Where the cursor is right after `text` was written over `selection`, or as
+/// the whole value.
+fn after_written(selection: Option<(usize, usize)>, text: &str) -> usize {
+    selection.map_or(0, |(start, _)| start) + text.encode_utf16().count()
 }
 
 /// Whether the browser's own address field has the focus with all of its text
@@ -426,6 +434,52 @@ impl MacBatch {
         Ok(())
     }
 
+    /// Return and then `text`, in the field this batch wrote. What Return does
+    /// is the app's: it may send the text or take a suggestion. More is typed
+    /// only when the field holds the same as before and one line break after
+    /// what was written.
+    pub(super) fn add_line(&mut self, text: &str) -> Result<(), String> {
+        let [field] = self.targets.fields.as_slice() else {
+            return Err("No single field to go on in".into());
+        };
+        take_focus(&field.element)?;
+        let element = field.element.clone();
+        let index = field.index;
+        let value = || optional_string_attr(&element, AX_VALUE_ATTRIBUTE);
+        let before = value().ok_or("Cannot read field value")?;
+        let end = after_written(
+            field.selection,
+            field.text.as_deref().ok_or("Nothing was written")?,
+        );
+        if selection(&element)? != (end, 0) {
+            return Err("The cursor is not after the text. Return was not pressed".into());
+        }
+        let expected = inserting(&before, (end, 0), "\n")?;
+        self.submit()?;
+        let pressed = Instant::now();
+        while value().as_ref() != Some(&expected) || selection(&element) != Ok((end + 1, 0)) {
+            if pressed.elapsed() > LINE_WAIT {
+                return Err(
+                    "Return was pressed and did not begin a new line in this field: it may have \
+                     sent the text. The text after it was not typed"
+                        .into(),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut line = Field::pin(&self.app, element.clone(), index, true)?;
+        line.write(&self.app, &self.hands, text)?;
+        self.targets.fields = vec![line];
+        Ok(())
+    }
+
+    pub(super) fn holds(&self, text: &str) -> bool {
+        self.targets.fields.iter().any(|field| {
+            optional_string_attr(&field.element, AX_VALUE_ATTRIBUTE)
+                .is_some_and(|value| value.contains(text))
+        })
+    }
+
     pub(super) fn submitted(&self, after: &AppSnapshot) -> Submission {
         let Some(field) = self.targets.fields.first() else {
             return Submission::Held;
@@ -698,6 +752,10 @@ mod tests {
     #[test]
     fn selected_text_uses_utf16_offsets() {
         assert_eq!(inserting("a🍏b", (1, 2), "X").unwrap(), "aXb");
+        // A line goes right after the text, whatever follows it.
+        assert_eq!(after_written(None, "a🍏"), 3);
+        let end = after_written(Some((1, 2)), "XY");
+        assert_eq!(inserting("aXYb", (end, 0), "\n").unwrap(), "aXY\nb");
         assert_eq!(inserting("a🍏b", (3, 0), "X").unwrap(), "a🍏Xb");
         assert!(inserting("a🍏b", (2, 0), "X").is_err());
         assert!(inserting("abc", (1, usize::MAX), "X").is_err());
