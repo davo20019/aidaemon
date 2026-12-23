@@ -6534,7 +6534,11 @@ async fn page_actions_name_the_page_they_ran_on() {
         json!({"action": "inspect_page"}),
         json!({"action": "wait", "selector": "#ok"}),
     ] {
-        assert_eq!(targets(args.clone()).await, [url.clone()], "{args}");
+        assert_eq!(
+            targets(args.clone()).await,
+            std::slice::from_ref(&url),
+            "{args}"
+        );
     }
     assert!(
         targets(json!({"action": "click", "selector": "#a-link"}))

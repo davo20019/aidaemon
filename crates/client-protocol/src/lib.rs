@@ -2781,7 +2781,7 @@ pub enum SettingsChange {
     },
     /// Let the phone with this key approve unlocking the Mac (protocol
     /// 1.95): macOS asks for an administrator's password on the Mac, in a
-    /// window that names the key's code ([`unlock::key_code`]). The phone
+    /// window that names the key's code. The phone
     /// shows the code it worked out itself, so another key is noticed.
     TurnOnLockedUse {
         /// An uncompressed P-256 point (65 bytes), base64url.
