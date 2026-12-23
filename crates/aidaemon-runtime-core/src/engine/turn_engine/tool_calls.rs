@@ -414,6 +414,7 @@ impl TurnEngine<'_> {
                     .take(crate::authority::INHERITED_REQUEST_CHARS)
                     .collect(),
             ),
+            origin_answers: scope.origin_answers.clone(),
             origin_trusted: scope.origin_trusted,
             trusted_roots: scope.trust_roots.clone(),
             // What the owner declined in this run so far (the run's

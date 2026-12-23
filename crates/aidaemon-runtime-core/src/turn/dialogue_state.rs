@@ -294,6 +294,30 @@ pub fn verifier_context(
     })
 }
 
+/// How much of the assistant's last message the check reads: its end, where
+/// a question stands.
+const ANSWERED_REPLY_CHARS: usize = 800;
+
+/// The assistant's message the owner's `current` message came after, for the
+/// untrusted-call check to read a short answer with ("Yes" to "Did you mean
+/// Jordan?", live 2026-12-22: held as the wrong recipient). The check decides
+/// whether the message answers it; it is the assistant's words, so it is
+/// never part of the owner's request.
+pub fn reply_being_answered(state: &DialogueState, current: &str) -> Option<String> {
+    // Only for the turn this state was recorded for.
+    state
+        .last_user_turn
+        .as_ref()
+        .filter(|turn| turn.text.trim() == current.trim())?;
+    let reply = state.last_assistant_turn.as_ref()?.text.trim();
+    let start = reply
+        .char_indices()
+        .rev()
+        .nth(ANSWERED_REPLY_CHARS - 1)
+        .map_or(0, |(at, _)| at);
+    (!reply.is_empty()).then(|| reply[start..].to_string())
+}
+
 /// The request a continuation turn's calls are judged against: the
 /// owner's own unfinished requests in this conversation, oldest first. The
 /// continuation's text is the runtime's report of background work that
@@ -2281,6 +2305,28 @@ mod owner_lineage_tests {
             verifier_context(&state, None, Some("Yes, do it."), false),
             None
         );
+    }
+
+    /// The check reads the end of the message the owner's turn came after,
+    /// for that turn only.
+    #[test]
+    fn a_short_answer_is_read_with_the_message_it_answers() {
+        let mut state = state_with(
+            request(OpenRequestStatus::PartiallyAnswered, "Message Jordan."),
+            "answer-1",
+            "Yes",
+            UserTurnKind::NewRequest,
+        );
+        assert_eq!(reply_being_answered(&state, "Yes"), None);
+        let long = format!("{} Did you mean Alice?", "é".repeat(2000));
+        apply_assistant_message(&mut state, "reply-1", &long, Utc::now());
+        let shown = reply_being_answered(&state, "Yes").expect("the question");
+        assert!(shown.ends_with("Did you mean Alice?"), "{shown}");
+        assert_eq!(shown.chars().count(), ANSWERED_REPLY_CHARS);
+        assert_eq!(reply_being_answered(&state, "Another message"), None);
+        // Never part of what the owner is taken to have said.
+        let context = verifier_context(&state, None, Some("Yes"), true);
+        assert!(!context.unwrap_or_default().contains("Alice"));
     }
 
     /// A continuation of background work sees the owner's messages, and is

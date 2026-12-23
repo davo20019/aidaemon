@@ -2881,6 +2881,9 @@ pub struct CallInWords {
     /// The call only moves the view, the focus or the selection on this
     /// computer: it sends, enters and changes nothing.
     pub only_moves: bool,
+    /// The call enters text at a place it does not name and the tool cannot
+    /// name either, though the caller could by pointing at it.
+    pub unnamed_place: bool,
 }
 
 /// What a tool says about a call without executing it: its capabilities,

@@ -131,6 +131,13 @@ Owner level `unrestricted` records these calls instead of checking them.
   the owner wrote the request in a private chat
   (`refused_check_may_ask_owner`); a decline binds the run through
   `Resolution::OwnerDeclined`. Every other run keeps the verifier's refusal.
+- In the owner's private chat the verifier also sees the assistant's message
+  the owner replied to (`UntrustedVerifier::answers`), so "Yes" is read with
+  its question. It is the assistant's text and may repeat outside content:
+  keep it out of `origin_request`, which local-site grants and own-words
+  lookups trust.
+- A call that does not pass and enters text in a field nobody can name
+  (`CallInWords::unnamed_place`) goes back to the model, not to the owner.
 - Tool output of a tainted turn is left out of conversation summaries, and a
   summary that folded in a tainted turn taints later turns until `/clear` or
   three clean rewrites.

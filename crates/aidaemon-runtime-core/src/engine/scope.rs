@@ -165,6 +165,8 @@ pub struct TurnScope<'a> {
     /// and whether the owner wrote it.
     pub origin_request: &'a str,
     pub origin_trusted: bool,
+    /// The assistant's message it replies to (`UntrustedVerifier::answers`).
+    pub origin_answers: Option<String>,
     pub authorized_scopes: Vec<String>,
     pub scopes_are_guess: bool,
     /// See `SdkTurnSetup::projected_source_message_ids`.

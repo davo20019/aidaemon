@@ -17,6 +17,7 @@ mod coordination_tests {
             mode_session: None,
             untrusted_context: false,
             origin_request: Some("Update the synthetic notes.".to_string()),
+            origin_answers: None,
             origin_trusted: true,
             trusted_roots: Vec::new(),
             declined: Vec::new(),

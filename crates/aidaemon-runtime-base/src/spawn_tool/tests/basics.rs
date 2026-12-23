@@ -286,6 +286,7 @@ async fn a_batch_plans_all_its_apps_before_it_starts() {
             mode_session: None,
             untrusted_context: false,
             origin_request: None,
+            origin_answers: None,
             origin_trusted: true,
             trusted_roots: Vec::new(),
             declined: Vec::new(),
@@ -370,6 +371,7 @@ fn parent_authority_comes_from_the_call_facts() {
         mode_session: Some("tg:123".to_string()),
         untrusted_context: true,
         origin_request: Some("Summarize the synthetic notes.".to_string()),
+        origin_answers: None,
         origin_trusted: true,
         trusted_roots: Vec::new(),
         declined: vec![aidaemon_core::EffectKey::egress(

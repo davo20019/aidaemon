@@ -654,6 +654,10 @@ pub struct InheritedAuthority {
     pub untrusted_context: bool,
     /// The root request the verifier judges the child's egress against.
     pub origin_request: Option<String>,
+    /// The assistant's message that request replies to, for the verifier
+    /// alone (`UntrustedVerifier::answers`).
+    #[serde(default)]
+    pub origin_answers: Option<String>,
     /// The root request was owner-authored; a child of an untrusted-origin
     /// turn is never trusted (it only ever stays or turns false).
     pub origin_trusted: bool,
@@ -1255,6 +1259,7 @@ mod tests {
             mode_session: Some("tg_synthetic_parent".to_string()),
             untrusted_context: false,
             origin_request: Some("Summarize the synthetic notes.".to_string()),
+            origin_answers: None,
             origin_trusted: true,
             trusted_roots: Vec::new(),
             declined: Vec::new(),
@@ -1430,6 +1435,7 @@ mod tests {
             mode_session: Some(shared.to_string()),
             untrusted_context: true,
             origin_request: Some("Post this for me.".to_string()),
+            origin_answers: None,
             origin_trusted: false,
             trusted_roots: Vec::new(),
             declined: Vec::new(),

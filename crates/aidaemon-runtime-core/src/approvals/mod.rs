@@ -1236,6 +1236,12 @@ fn never_ran(call_id: &str, receipts: &[&sdk::Receipt]) -> bool {
         })
 }
 
+/// The model's answer for a call that did not pass the check and enters text
+/// in a place nobody can name.
+const UNNAMED_PLACE: &str = "Not run, and nothing was done: it enters text wherever the focus \
+     is, and that field has no name, so it is not clear where the text would go. Look at the app, \
+     then name the field: in one batch, click it by element_index and enter the text.";
+
 /// What the safety check's card asks, as [`Allowed::question`].
 const CHECK_QUESTION: &str = "the safety check";
 
@@ -2075,6 +2081,19 @@ impl sdk::InterruptResolver for DaemonInterruptResolver<'_> {
                     refused_check_may_ask_owner(&self.owner.rules, self.untrusted.origin_trusted)
                         && !self.untrusted.cancel.is_cancelled()
                         && !self.owner.only_changes_agent_state(&interruption.call);
+                // The model can say where the text goes; the owner cannot tell
+                // from a card that does not.
+                if !verdict.consistent
+                    && self
+                        .owner
+                        .in_words(&interruption.call)
+                        .await
+                        .is_some_and(|words| words.unnamed_place)
+                {
+                    return Some(sdk::Resolution::Deny {
+                        reason: UNNAMED_PLACE.to_string(),
+                    });
+                }
                 Some(if verdict.consistent || !owner_can_answer {
                     crate::untrusted::verdict_resolution(&interruption.call.name, &verdict)
                 } else {

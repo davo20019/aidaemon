@@ -625,6 +625,7 @@ async fn a_sub_agent_of_a_private_turn_is_opted_out_too() {
             mode_session: Some(SESSION.to_string()),
             untrusted_context: false,
             origin_request: None,
+            origin_answers: None,
             origin_trusted: true,
             trusted_roots: Vec::new(),
             declined: Vec::new(),

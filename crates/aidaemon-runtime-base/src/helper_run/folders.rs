@@ -178,6 +178,7 @@ mod folder_tests {
                 mode_session: None,
                 untrusted_context: false,
                 origin_request: None,
+                origin_answers: None,
                 origin_trusted: true,
                 trusted_roots: Vec::new(),
                 declined: Vec::new(),

@@ -1349,6 +1349,7 @@ async fn read_write_cli_run_registers_in_spawn_family_coordination_ledger() {
             mode_session: None,
             untrusted_context: false,
             origin_request: None,
+            origin_answers: None,
             origin_trusted: true,
             trusted_roots: Vec::new(),
             declined: Vec::new(),

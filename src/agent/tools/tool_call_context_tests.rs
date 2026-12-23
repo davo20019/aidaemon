@@ -133,6 +133,7 @@ fn real_authority() -> crate::agent::authority::InheritedAuthority {
         mode_session: Some(SESSION.to_string()),
         untrusted_context: true,
         origin_request: Some("summarize the synthetic notes".to_string()),
+        origin_answers: None,
         origin_trusted: false,
         trusted_roots: vec![PROJECT.to_string()],
         declined: Vec::new(),

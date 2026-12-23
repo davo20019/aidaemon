@@ -1626,6 +1626,7 @@ impl TurnEngine<'_> {
         // else, and its task text is the runtime's own.
         let inherited = self.inherited_authority();
         let mandate_origin = self.mandate_origin().await;
+        let mut origin_answers = inherited.and_then(|parent| parent.origin_answers.clone());
         let lineage_request = if inherited.is_none() && mandate_origin.is_none() {
             let dialogue =
                 crate::turn::dialogue_state::get_or_rebuild_dialogue_state(self.host, session_id)
@@ -1633,6 +1634,11 @@ impl TurnEngine<'_> {
             let owner_only_chat = channel_ctx.visibility
                 == aidaemon_core::ChannelVisibility::Private
                 && crate::untrusted::origin_is_owner_authored(user_role, session_id);
+            // A continuation's text is no reply of the owner's.
+            if owner_only_chat && !internal_continuation {
+                origin_answers =
+                    crate::turn::dialogue_state::reply_being_answered(&dialogue, user_text);
+            }
             let lineage = if internal_continuation {
                 // A continuation's text is the runtime's report of work that
                 // ended, never the owner's follow-up: the request is the
@@ -1715,6 +1721,7 @@ impl TurnEngine<'_> {
                 task_id: task_id.clone(),
                 origin_request: origin_request.to_string(),
                 origin_trusted,
+                answers: origin_answers.clone(),
                 working_area: project_scope.clone(),
                 owned_folders: spawn_family.owned_folders().clone(),
                 produced_files: spawn_family.produced_files().clone(),
@@ -1767,6 +1774,7 @@ impl TurnEngine<'_> {
             detached_judge: Some(detached_judge),
             origin_request,
             origin_trusted,
+            origin_answers,
             authorized_scopes,
             scopes_are_guess,
             projected_source_message_ids,
@@ -1851,6 +1859,7 @@ impl TurnEngine<'_> {
                 task_id: scope.task_id,
                 origin_request,
                 origin_trusted,
+                answers: scope.origin_answers.as_deref(),
                 cancel: cancel.clone(),
                 // The request's project folder.
                 working_area: scope.project_scope.as_deref(),

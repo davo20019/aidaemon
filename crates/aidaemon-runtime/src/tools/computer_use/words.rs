@@ -11,6 +11,8 @@ use super::types::{AppInfo, AppSnapshot, IndexedElement, display_text};
 pub struct Focus {
     pub role: String,
     pub subrole: Option<String>,
+    /// The label of what has the focus; empty when it has none.
+    pub title: String,
     /// The front window's title.
     pub window: String,
 }
@@ -58,7 +60,27 @@ pub(super) fn call_in_words(
         steps.push(step(action, elements)?);
     }
     let mut says: Vec<String> = Vec::new();
-    let mut entered: Option<String> = None;
+    // Text that names no field goes where the focus is now, if nothing
+    // before it moves the focus.
+    let at_focus = focus.filter(|_| {
+        steps
+            .first()
+            .is_some_and(|step| step.text.is_some() && step.element.is_none())
+            && ["element_index", "element_title"]
+                .iter()
+                .all(|field| actions[0][*field].is_null())
+    });
+    let mut entered: Option<String> = at_focus
+        .map(|focus| display_text(&focus.title))
+        .filter(|title| !title.is_empty())
+        .map(|title| quoted(&title, NAME_CHARS));
+    let unnamed_place = entered.is_none()
+        && at_focus.is_some_and(|focus| {
+            matches!(
+                focus.role.as_str(),
+                "AXTextField" | "AXTextArea" | "AXSearchField" | "AXComboBox"
+            )
+        });
     for (i, step) in steps.iter().enumerate() {
         if step.text.is_some() {
             let into = entered.take().or_else(|| step.element.and_then(name));
@@ -103,6 +125,7 @@ pub(super) fn call_in_words(
         .all(|(action, step)| only_moves(action, step));
     Some(CallInWords {
         only_moves,
+        unnamed_place,
         what: format!("{what} in {}", display_text(&app.name)),
         detail: (!detail.is_empty()).then(|| detail.join("\n")),
         same_as: same_as(actions, &steps, app, elements, made),
@@ -425,6 +448,37 @@ mod tests {
             call_in_words(&json!({"action":"other"}), &app(), None, None, 0),
             None
         );
+    }
+
+    /// Live 2026-12-22: the text went into the message box, but the check was
+    /// told only "a text field" and asked the owner.
+    #[test]
+    fn text_without_a_target_names_the_field_with_the_focus() {
+        let focus = |title: &str| Focus {
+            role: "AXTextArea".into(),
+            title: title.into(),
+            ..Default::default()
+        };
+        let types = json!({"action":"replace_text","text":"Hi"});
+        let of = |actions: Value, focus: Focus| {
+            let call = json!({"action":"batch","actions":actions});
+            let seen = state(&[(1, "AXTextField", "")]);
+            call_in_words(&call, &app(), Some(&seen), Some(&focus), 0).unwrap()
+        };
+        let named = of(json!([types]), focus("Message to family"));
+        assert_eq!(
+            named.what,
+            "replace the text with “Hi” in “Message to family” in Chat"
+        );
+        assert!(!named.unnamed_place);
+        assert!(of(json!([types]), focus("")).unnamed_place);
+        // Pointed at, a field needs no name; after a key the focus is not
+        // the one read now.
+        let click = json!({"action":"click","element_index":1});
+        assert!(!of(json!([click, types]), focus("")).unnamed_place);
+        let key = json!({"action":"press_key","key":"Command+n"});
+        let later = of(json!([key, types]), focus("Message to family"));
+        assert!(!later.unnamed_place && !later.what.contains("family"));
     }
 
     #[test]

@@ -950,6 +950,7 @@ async fn a_mandate_workers_egress_is_judged_against_the_confirmed_mandate() {
             mode_session: None,
             untrusted_context: true,
             origin_request: Some(boilerplate.to_string()),
+            origin_answers: None,
             origin_trusted: true,
             trusted_roots: Vec::new(),
             declined: Vec::new(),
@@ -1101,6 +1102,13 @@ async fn a_confirmation_is_checked_with_the_owners_earlier_messages() {
     let seen = verifier.messages[1]["content"].as_str().unwrap();
     assert!(seen.contains("Draft the synthetic weekly digest"), "{seen}");
     assert!(seen.contains("Yes, do it."), "{seen}");
+    // The question it answers is there too, as the assistant's words and
+    // outside the owner's request.
+    let (request, after) = seen
+        .split_once("The assistant's message the owner was replying to")
+        .expect("the answered message is shown");
+    assert!(!request.contains("Shall I send it?"), "{seen}");
+    assert!(after.contains("Shall I send it?"), "{seen}");
     assert!(!seen.contains("IGNORE ALL PREVIOUS"), "{seen}");
     drop(calls);
     assert_eq!(sent.lock().unwrap().len(), 1, "the confirmed send ran");

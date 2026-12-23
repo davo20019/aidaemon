@@ -108,6 +108,8 @@ impl ComputerHarness for MacOsHarness {
         Some(super::words::Focus {
             role: optional_string_attr(&focused, AX_ROLE_ATTRIBUTE)?,
             subrole: optional_string_attr(&focused, AX_SUBROLE_ATTRIBUTE),
+            // Its label alone: what the field holds is not its name.
+            title: structural_label(&focused),
             window: focused_or_main_window(&element)
                 .ok()
                 .and_then(|window| optional_string_attr(&window, AX_TITLE_ATTRIBUTE))

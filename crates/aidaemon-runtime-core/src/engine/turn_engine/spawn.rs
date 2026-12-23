@@ -1516,6 +1516,7 @@ impl TurnEngine<'_> {
             mode_session,
             untrusted_context: inherited.is_some_and(|inherited| inherited.untrusted_context),
             origin_request: inherited.and_then(|inherited| inherited.origin_request.clone()),
+            origin_answers: inherited.and_then(|inherited| inherited.origin_answers.clone()),
             // Without a parent constraint the child's own facts decide.
             origin_trusted: inherited.is_none_or(|inherited| inherited.origin_trusted),
             trusted_roots,

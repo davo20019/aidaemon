@@ -2669,6 +2669,7 @@ impl crate::traits::ToolSemantics for SendProbe {
                 self.0.load(Ordering::SeqCst)
             )),
             only_moves: args["body"] == "nothing",
+            unnamed_place: args["body"] == "somewhere",
             ..Default::default()
         })
     }
@@ -3386,6 +3387,7 @@ async fn a_child_of_an_untrusted_origin_turn_has_no_owner_request() {
             mode_session: Some("email_trigger".to_string()),
             untrusted_context: true,
             origin_request: Some(trigger_text.to_string()),
+            origin_answers: None,
             origin_trusted: false,
             trusted_roots: Vec::new(),
             declined: Vec::new(),
@@ -3508,6 +3510,7 @@ async fn a_model_parent_authority_is_stripped_where_none_is_injected() {
         mode_session: Some("telegram:synthetic-user-1".to_string()),
         untrusted_context: false,
         origin_request: Some("Look at the notes.".to_string()),
+        origin_answers: None,
         origin_trusted: true,
         trusted_roots: Vec::new(),
         declined: Vec::new(),
@@ -5191,6 +5194,47 @@ async fn a_harmless_or_impossible_call_is_neither_checked_nor_asked_about() {
                 "the model is told why: {results:?}"
             );
         }
+    }
+}
+
+/// Text entered where nobody can say what the field is goes back to the
+/// model when the check does not pass it; one the check passes runs.
+#[tokio::test]
+async fn text_for_an_unnamed_place_goes_back_to_the_model_not_the_owner() {
+    use crate::runtime_ports::AgentIngress;
+    use crate::testing::MockProvider;
+    for (verdict, runs) in [
+        (r#"{"consistent":false,"reason":"unclear field"}"#, 0),
+        (r#"{"consistent":true,"reason":"requested"}"#, 1),
+    ] {
+        let call = serde_json::json!({
+            "to": "jordan@example.invalid", "body": "somewhere", "attempt": 2
+        });
+        let (harness, sent) = untrusted_harness(vec![
+            MockProvider::tool_call_response("page_probe", PAGE_CALL),
+            MockProvider::tool_call_response("send_probe", &call.to_string()),
+            MockProvider::text_response(verdict),
+            MockProvider::text_response("Finished."),
+        ])
+        .await;
+        let (broker, approver) = crate::testing::ScriptedApprover::start(vec![Some(
+            crate::types::ApprovalResponse::AllowOnce,
+        )]);
+        harness.agent.owner_approvals().set_broker(broker);
+        harness
+            .agent
+            .handle_inbound_message(owner_request(
+                "Summarize https://example.invalid/page for me.",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(approver.card_count(), 0);
+        assert_eq!(sent.load(Ordering::SeqCst), runs);
+        let told = tool_results_seen(&harness)
+            .await
+            .iter()
+            .any(|result| result.contains("that field has no name"));
+        assert_eq!(told, runs == 0);
     }
 }
 
