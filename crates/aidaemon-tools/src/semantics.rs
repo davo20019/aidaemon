@@ -1298,6 +1298,8 @@ pub struct ReadFileResultMetadata {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TruncationInfo {
     pub shown_chars: usize,
+    /// 0 when the tool stopped reading before the end, so nobody knows it
+    /// (a response past the download limit).
     pub total_chars: usize,
     /// Tool-specific remediation sentence (see `utils::truncation_notice_with_hint`).
     #[serde(default, skip_serializing_if = "Option::is_none")]

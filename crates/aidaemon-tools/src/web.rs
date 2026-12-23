@@ -1057,7 +1057,9 @@ impl OutcomeTool for WebFetch {
         Ok(ToolCallOutcome {
             output,
             metadata: ToolCallMetadata {
-                truncation: reply.truncation,
+                truncation: reply
+                    .truncation
+                    .or_else(|| (reply.ok && fetched.body_truncated).then(body_cut)),
                 ..Default::default()
             },
             finish: None,
@@ -1326,6 +1328,18 @@ struct FetchReply {
     ok: bool,
     text: String,
     truncation: Option<crate::semantics::TruncationInfo>,
+}
+
+/// The end of a page whose download stopped at the size limit.
+fn body_cut() -> crate::semantics::TruncationInfo {
+    crate::semantics::TruncationInfo {
+        shown_chars: 0,
+        total_chars: 0,
+        remediation_hint: Some(format!(
+            "The page passed the {MAX_FETCH_BODY_BYTES} byte download limit; look for a smaller \
+             page or section of it."
+        )),
+    }
 }
 
 fn fetch_reply(fetched: &Fetched, max_chars: usize, offset: usize) -> FetchReply {

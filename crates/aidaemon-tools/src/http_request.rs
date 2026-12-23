@@ -670,16 +670,20 @@ impl HttpRequestTool {
     /// returned `TruncationInfo` (see `render_truncation_notice`)
     /// instead of a passive marker baked into tool output.
     fn truncate_marker(text: &str, max_response_bytes: u64) -> (String, Option<TruncationInfo>) {
-        let chars = text.chars().count();
+        let raise = if max_response_bytes < ABSOLUTE_MAX_RESPONSE_BYTES {
+            format!(" or set max_response_bytes higher (up to {ABSOLUTE_MAX_RESPONSE_BYTES})")
+        } else {
+            String::new()
+        };
         (
             text.to_string(),
             Some(TruncationInfo {
-                shown_chars: chars,
-                total_chars: chars,
+                shown_chars: text.chars().count(),
+                total_chars: 0,
                 remediation_hint: Some(format!(
-                    "Response exceeded the {} byte limit; the omitted remainder is not \
-                     retrievable in this call.",
-                    max_response_bytes
+                    "The response passed the {max_response_bytes} byte limit. If the request \
+                     only reads, ask for less (the API's own filter or paging){raise}; do not \
+                     repeat one that changes something.",
                 )),
             }),
         )
@@ -3498,6 +3502,14 @@ mod tests {
                 .unwrap_or("")
                 .contains("1024")
         );
+        // The full size is unknown: "12 of 12 shown, 0 omitted" read as whole.
+        assert_eq!(info.total_chars, 0);
+        let hint = |limit| {
+            let (_, info) = HttpRequestTool::truncate_marker("x", limit);
+            info.and_then(|info| info.remediation_hint).unwrap()
+        };
+        assert!(hint(1024).contains("max_response_bytes higher"));
+        assert!(!hint(ABSOLUTE_MAX_RESPONSE_BYTES).contains("max_response_bytes higher"));
     }
 
     #[test]

@@ -92,6 +92,18 @@ pub fn truncation_notice(shown_chars: usize, total_chars: usize) -> String {
     )
 }
 
+/// The notice for a result whose source was cut off before its end, so its
+/// full length is unknown. It gives no count: a counted one read "N of N
+/// shown, 0 omitted", and the engine may show less than the tool returned
+/// (the rest saved to a file, which is missing the end too).
+pub fn source_cut_notice(remediation_hint: &str) -> String {
+    format!(
+        "[⚠ OUTPUT TRUNCATED — the source was cut off before its end; what came after is in \
+         neither this result nor any file saved from it, and its size is unknown. Do NOT \
+         count, total, or call this complete. {remediation_hint}]"
+    )
+}
+
 /// Like [`truncation_notice`], but with a tool-specific remediation sentence —
 /// the right next step differs per tool (re-run with `wc -l` for terminal,
 /// re-fetch with a larger `max_chars` for web_fetch, etc.).

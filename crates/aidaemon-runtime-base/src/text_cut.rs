@@ -121,6 +121,11 @@ pub fn bounded_child_response(
 /// Exactly one call site in the agent loop renders this; tools must not
 /// embed it in their returned output.
 pub fn render_truncation_notice(info: &aidaemon_tools::semantics::TruncationInfo) -> String {
+    if info.total_chars == 0 {
+        return aidaemon_tools::text::source_cut_notice(
+            info.remediation_hint.as_deref().unwrap_or_default(),
+        );
+    }
     match info.remediation_hint.as_deref() {
         Some(hint) => aidaemon_tools::text::truncation_notice_with_hint(
             info.shown_chars,

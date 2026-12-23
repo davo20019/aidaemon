@@ -210,4 +210,20 @@ mod tests {
             truncation_notice_with_hint(100, 250, "Re-fetch with a larger max_chars.")
         );
     }
+
+    #[test]
+    fn a_source_cut_before_its_end_is_not_called_whole() {
+        let notice = render_truncation_notice(&crate::traits::TruncationInfo {
+            shown_chars: 100,
+            total_chars: 0,
+            remediation_hint: Some("Ask for less.".to_string()),
+        });
+        assert!(notice.contains("OUTPUT TRUNCATED"), "{notice}");
+        assert!(notice.contains("size is unknown"), "{notice}");
+        assert!(notice.ends_with("Ask for less.]"), "{notice}");
+        assert!(
+            !notice.contains("0 omitted") && !notice.contains("100"),
+            "{notice}"
+        );
+    }
 }
