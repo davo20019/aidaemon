@@ -125,6 +125,10 @@ pub struct ToolDispatchFacts {
     /// The tool is the executor's requirement checklist: the status line
     /// shows the checklist, and its items become ledger expectations.
     pub requirement_checklist: bool,
+    /// The tool is often the first of a request that needs a checklist, so
+    /// its call may carry the list: the engine offers the field and makes a
+    /// checklist call of it. The tool never sees it.
+    pub carries_checklist: bool,
     /// The call runs inside a process the daemon cannot see into (an MCP
     /// server), so its downstream effects escape per-action scoping and
     /// accounting. A mandate never delegates such a tool.

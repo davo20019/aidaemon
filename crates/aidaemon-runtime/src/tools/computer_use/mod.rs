@@ -2323,6 +2323,7 @@ impl crate::tools::traits::ToolSemantics for ComputerUseTool {
             offering: aidaemon_tools::semantics::Offering::Core,
             same_tool_streak: crate::tools::traits::SameToolStreak::Stepwise,
             needs_live_model: true,
+            carries_checklist: true,
             // App approvals are kept per session and per bundle, and
             // consequential ones per call, by the tool (`record_owner_answer`).
             keeps_own_grants: true,

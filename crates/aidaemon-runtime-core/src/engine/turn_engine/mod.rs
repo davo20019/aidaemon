@@ -59,6 +59,7 @@ use crate::turn::notes::TurnNotes;
 use crate::turn::turn_context::TurnHistory;
 use aidaemon_channels::owner_wait::ProgressClock;
 
+mod carried_checklist;
 pub mod entry;
 mod events;
 pub mod main_loop;
@@ -979,6 +980,17 @@ impl TurnEngine<'_> {
         let owned_folders = spawn_family.owned_folders().clone();
         let mut detached_tools: std::collections::HashMap<String, Arc<dyn sdk::Tool>> =
             std::collections::HashMap::new();
+        // Only beside the checklist tool itself: its call is what a carried
+        // list becomes.
+        let checklist_schema = self
+            .tools()
+            .iter()
+            .find(|tool| {
+                offered_tools.contains(tool.name())
+                    && tool.is_available()
+                    && tool.dispatch_facts().requirement_checklist
+            })
+            .map(|tool| tool.schema());
         if user_role != UserRole::Public {
             for tool in self
                 .tools()
@@ -988,7 +1000,7 @@ impl TurnEngine<'_> {
                 // set already drops it; this keeps the bridge consistent).
                 .filter(|tool| tool.is_available())
             {
-                let (spec, goal_actions_only) =
+                let (mut spec, goal_actions_only) =
                     match daemon_tool_offer(tool.name(), memory.owned_daemon_tools) {
                         DaemonToolOffer::Full => (tool_spec(tool.as_ref()), false),
                         DaemonToolOffer::GoalActions => (
@@ -1000,6 +1012,12 @@ impl TurnEngine<'_> {
                         ),
                         DaemonToolOffer::Hidden => continue,
                     };
+                let facts = tool.dispatch_facts();
+                if facts.carries_checklist
+                    && let Some(checklist) = &checklist_schema
+                {
+                    carried_checklist::offer(&mut spec, checklist);
+                }
                 let bridged: Arc<dyn sdk::Tool> = Arc::new(
                     turn_tool(
                         spec,
@@ -1014,7 +1032,6 @@ impl TurnEngine<'_> {
                 // Core tools are sent on every call; the rest are listed by
                 // `load_tools` until the run (or an earlier turn of this
                 // session) loads them.
-                let facts = tool.dispatch_facts();
                 // Only the owner's own, unnarrowed turns defer: a narrowed
                 // offer (public channel, workspace grant, mandate, guest) is
                 // already short, and is sent whole.

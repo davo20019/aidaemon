@@ -1246,6 +1246,82 @@ async fn a_confirmed_desktop_batch_closes_the_plan_it_carried_out() {
     }
 }
 
+/// The plan may come in the batch's own call: it is recorded before the
+/// batch runs, whose receipt closes it, and the prepared answer still settles
+/// the turn, all in one model call.
+#[cfg(feature = "computer_use")]
+#[tokio::test]
+async fn a_desktop_batch_carries_its_own_plan_in_one_model_call() {
+    use crate::events::TaskOutcome;
+    use crate::tools::computer_use::{ComputerUseTool, Desktop};
+
+    let dir = tempfile::tempdir().unwrap();
+    let tool = ComputerUseTool::new(
+        crate::config::ComputerUseConfig {
+            enabled: true,
+            always_allowed_apps: vec!["com.apple.calculator".into()],
+            ..Default::default()
+        },
+        crate::config::VisionConfig::from_files(&crate::config::FilesConfig::default()),
+        dir.path().to_path_buf(),
+        tokio::sync::mpsc::channel(1).0,
+        None,
+        Desktop::Scripted,
+    );
+    let batch = json!({
+        "action":"batch","app":"Calculator","observe":"tree","expect":"789","reply":"789",
+        "actions":[{"action":"press_key","key":"789"}],
+        "checklist":[
+            {"text":"Enter 7, 8 and 9","status":"pending","mutation_effects":["process_state"]},
+            {"text":"Check the display","status":"pending","requires_observation":true,"depends_on":[0]}
+        ]
+    });
+    let harness = setup_test_agent_root_with_extra_tools_and_llm_timeout(
+        MockProvider::with_responses(vec![
+            MockProvider::tool_call_response("computer_use", &batch.to_string()),
+            MockProvider::text_response("UNREACHED"),
+        ]),
+        vec![Arc::new(tool)],
+        None,
+    )
+    .await
+    .unwrap();
+    let session = "telegram:synthetic-desktop-carried-plan";
+    let reply = harness
+        .agent
+        .handle_message(
+            session,
+            "Press 7, 8 and 9 in Calculator, check the display and reply with its number.",
+            None,
+            UserRole::Owner,
+            ChannelContext::private("telegram"),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply, "789");
+    let log = harness.provider.call_log.lock().await;
+    assert_eq!(log.len(), 1);
+    let carriers: Vec<_> = log[0]
+        .tools
+        .iter()
+        .filter_map(|tool| {
+            let field = tool["function"]["parameters"]["properties"].get("checklist")?;
+            Some((tool["function"]["name"].as_str().unwrap(), field.to_string()))
+        })
+        .collect();
+    let [("computer_use", field)] = carriers.as_slice() else {
+        panic!("only the tool that says so: {carriers:?}");
+    };
+    assert!(field.contains("mutation_effects"), "{field}");
+    assert!(field.len() < 2_000, "{}: {field}", field.len());
+    drop(log);
+    assert_eq!(
+        unattempted_work_task_end(&harness, session).await.outcome,
+        Some(TaskOutcome::Succeeded)
+    );
+}
+
 /// A synthetic tool that confirms its result and releases the answer the
 /// call prepared, as a desktop batch does.
 fn confirming_tool(name: &str) -> Arc<MockTool> {

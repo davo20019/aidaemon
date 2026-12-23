@@ -779,10 +779,21 @@ impl TurnEngine<'_> {
         {
             *latest = Some(note);
         }
+        let mut response = from_provider_response(response);
+        // The one checklist tool this call was offered: without it no tool
+        // had the field.
+        if let Some(checklist) = request.tools.iter().find(|tool| {
+            self.turn_tool_facts(scope, &tool.name)
+                .requirement_checklist
+        }) {
+            carried_checklist::split(&mut response.tool_calls, &checklist.name, |name| {
+                self.turn_tool_facts(scope, name).carries_checklist
+            });
+        }
         scope
             .last_batch_size
             .store(response.tool_calls.len(), Ordering::Relaxed);
-        Ok(from_provider_response(response))
+        Ok(response)
     }
 
     /// The answer the model wrote with its last call, when the call's tool
@@ -790,7 +801,8 @@ impl TurnEngine<'_> {
     /// in for one model call and nothing else: the stop it leads to is
     /// judged like any reply, and a check that sends it back asks the model.
     /// Taken once, and only while that call is all the model would read
-    /// anew: its only call in the batch, last in the transcript, with no
+    /// anew: its only call in the batch (a checklist written with it tells
+    /// the model nothing back), last in the transcript, with no
     /// message, notice or directive since.
     async fn sdk_ready_reply(
         &self,
@@ -798,7 +810,10 @@ impl TurnEngine<'_> {
         request: &sdk::ModelRequest,
     ) -> Option<String> {
         let (call_id, reply) = scope.ready_reply.lock().ok()?.take()?;
-        if self.mandate_execution().is_some() || !only_new_result(&request.messages, &call_id) {
+        let is_checklist = |name: &str| self.turn_tool_facts(scope, name).requirement_checklist;
+        if self.mandate_execution().is_some()
+            || !only_new_result(&request.messages, &call_id, is_checklist)
+        {
             return None;
         }
         self.sdk_note_delivered_notices(scope).await;
@@ -1061,11 +1076,29 @@ fn spent_nothing(error: &anyhow::Error) -> bool {
 /// ends the turn with what the run returned.
 /// Whether the result of `call_id` is the one thing the transcript holds
 /// that the model has not read: the last message, answering the only call of
-/// the message before it.
-fn only_new_result(messages: &[sdk::Message], call_id: &str) -> bool {
-    matches!(messages, [.., asked, result]
-        if result.tool_call_id.as_deref() == Some(call_id)
-            && matches!(asked.tool_calls.as_slice(), [call] if call.id == call_id))
+/// the message before it. A checklist taken down before that call in the same
+/// batch does not count; one that was refused does.
+fn only_new_result(
+    messages: &[sdk::Message],
+    call_id: &str,
+    is_checklist: impl Fn(&str) -> bool,
+) -> bool {
+    let results = messages
+        .iter()
+        .rev()
+        .take_while(|message| message.role == sdk::Role::Tool)
+        .count();
+    let (before, results) = messages.split_at(messages.len() - results);
+    let (Some(asked), Some((last, others))) = (before.last(), results.split_last()) else {
+        return false;
+    };
+    last.tool_call_id.as_deref() == Some(call_id)
+        && others.iter().all(|result| !result.is_error)
+        && asked.tool_calls.split_last().is_some_and(|(call, lists)| {
+            call.id == call_id
+                && lists.len() == others.len()
+                && lists.iter().all(|list| is_checklist(&list.name))
+        })
 }
 
 fn direct_agent_response(
