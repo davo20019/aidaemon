@@ -251,9 +251,13 @@ test("the voice passes on the owner's own words to whom they face or name, and n
   await expect.poll(() => aloud().length, { timeout: 20_000 }).toBe(notices1f + 1);
   expect(aloud().at(-1)).toContain("Think aloud as that agent");
   expect(aloud().at(-1)).toContain("Searching mail for the sender");
-  await page.evaluate(() => { window.aidaemonRoom.voice.ownerTurn = true; });
-  await page.evaluate(() => window.aidaemonRoom.voice.tell({ kind: "stepped", room: "app:busy-1", agent: "lead", doing: "Reading the inbox" }, "Synthetic task 1 for Acme Corp"));
-  await page.evaluate(() => { window.aidaemonRoom.voice.ownerTurn = false; });
+  // (In one step: the notice before may end the owner's turn in between.)
+  await page.evaluate(() => {
+    const v = window.aidaemonRoom.voice;
+    v.ownerTurn = true;
+    v.tell({ kind: "stepped", room: "app:busy-1", agent: "lead", doing: "Reading the inbox" }, "Synthetic task 1 for Acme Corp");
+    v.ownerTurn = false;
+  });
   await page.waitForTimeout(500);
   expect(aloud().length).toBe(notices1f + 1);
 
@@ -578,7 +582,9 @@ test("in an emulated Quest, entered in the owner's own room, a pinch switches to
     }, to);
     expect(aimed).toMatchObject({ kind: "view", to });
     await page.evaluate(() => window.__xr.hands.right.updatePinchValue(1));
-    await page.waitForTimeout(150);
+    // Let go once the room has seen it: a slow frame can take longer than a
+    // quick pinch.
+    await page.waitForFunction(() => window.aidaemonRoom.hands.some((h) => h.pinch), null, { polling: 20, timeout: 10_000 });
     await page.evaluate(() => window.__xr.hands.right.updatePinchValue(0));
   };
   await pinchOn("deck");
